@@ -178,12 +178,6 @@ def write_summary(
                     output.write(f"- {code_span(app)}\n")
                 output.write("\n")
 
-        if effective_excluded:
-            output.write("### 被黑名单排除\n\n")
-            for app in effective_excluded:
-                output.write(f"- {code_span(app)}\n")
-            output.write("\n")
-
         if unknown_excluded:
             output.write("### 黑名单中不存在于上游的名称\n\n")
             for app in unknown_excluded:

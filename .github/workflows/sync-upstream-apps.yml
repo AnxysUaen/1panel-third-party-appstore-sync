@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "只生成同步摘要，不提交或推送"
+        description: "勾选后仅生成摘要，不提交或推送；取消勾选才执行正式同步"
         required: true
         type: boolean
         default: true
