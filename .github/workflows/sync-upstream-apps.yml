@@ -1,0 +1,44 @@
+name: Sync Upstream Apps
+
+on:
+  schedule:
+    # GitHub cron 使用 UTC。19:00 UTC 是北京时间次日 03:00。
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只生成同步摘要，不提交或推送"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream-apps
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: "https://github.com/okxlin/appstore.git"
+  UPSTREAM_BRANCH: "localApps"
+  TARGET_BRANCH: "main"
+  APP_DIR: "apps"
+  EXCLUDED_APPS_FILE: ".github/excluded-apps.json"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Synchronize upstream apps
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
+        run: python3 .github/scripts/sync_apps.py
