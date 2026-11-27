@@ -8,7 +8,7 @@ additionalProperties:
   name: DBX
   tags:
   - Tool
-  type: tool
+  type: website
   website: https://github.com/t8y2/dbx
   document: https://github.com/t8y2/dbx#readme
   github: https://github.com/t8y2/dbx

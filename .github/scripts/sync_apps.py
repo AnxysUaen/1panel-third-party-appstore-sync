@@ -16,6 +16,13 @@ UPSTREAM_BRANCH = os.environ["UPSTREAM_BRANCH"]
 TARGET_BRANCH = os.environ.get("TARGET_BRANCH", "main")
 EXCLUDED_FILE = Path(os.environ["EXCLUDED_APPS_FILE"])
 APP_DIR = os.environ.get("APP_DIR", "apps")
+APP_CUSTOMIZATIONS_DIR = Path(
+    os.environ.get("APP_CUSTOMIZATIONS_DIR", ".github/app-customizations")
+)
+CUSTOMIZATION_RUNNERS = {
+    ".py": ["python3"],
+    ".sh": ["bash"],
+}
 
 
 def env_bool(name: str, default: bool = False) -> bool:
@@ -87,6 +94,28 @@ def load_excluded() -> set[str]:
     return excluded
 
 
+def load_customizations() -> dict[str, Path]:
+    if not APP_CUSTOMIZATIONS_DIR.exists():
+        fail(f"customizations directory does not exist: {APP_CUSTOMIZATIONS_DIR}")
+    if not APP_CUSTOMIZATIONS_DIR.is_dir():
+        fail(f"customizations path is not a directory: {APP_CUSTOMIZATIONS_DIR}")
+
+    customizations: dict[str, Path] = {}
+    for script in sorted(APP_CUSTOMIZATIONS_DIR.iterdir()):
+        if script.suffix not in CUSTOMIZATION_RUNNERS:
+            continue
+        if script.is_symlink() or not script.is_file():
+            fail(f"customization must be a regular file: {script}")
+
+        app = script.stem
+        validate_app_name(app)
+        if app in customizations:
+            fail(f"multiple customizations configured for app: {app}")
+        customizations[app] = script
+
+    return customizations
+
+
 def list_apps(ref: str, *, required: bool) -> set[str]:
     tree = f"{ref}:{APP_DIR}"
     probe = run(["git", "cat-file", "-t", tree], check=False)
@@ -132,6 +161,38 @@ def sync_app(app: str, upstream_ref: str) -> None:
     run(["git", "checkout", upstream_ref, "--", path.as_posix()])
 
 
+def apply_customizations(
+    apps: list[str],
+    customizations: dict[str, Path],
+) -> None:
+    for app in apps:
+        script = customizations[app]
+        app_path = Path(APP_DIR) / app
+        if not app_path.is_dir():
+            fail(f"cannot customize missing app directory: {app_path}")
+
+        runner = CUSTOMIZATION_RUNNERS[script.suffix]
+        print(f"Applying customization for {app}: {script}", flush=True)
+        run([*runner, script.as_posix(), app_path.as_posix()])
+
+
+def app_differs_from(ref: str, app: str) -> bool:
+    path = (Path(APP_DIR) / app).as_posix()
+    result = run(
+        ["git", "diff", "--quiet", ref, "--", path],
+        check=False,
+    )
+    if result.returncode == 1:
+        return True
+    if result.returncode != 0:
+        fail(f"git diff failed with exit code {result.returncode}")
+
+    untracked = run(
+        ["git", "ls-files", "--others", "--exclude-standard", "--", path]
+    )
+    return bool(untracked.stdout.strip())
+
+
 def code_span(value: str) -> str:
     return f"<code>{html.escape(value)}</code>"
 
@@ -144,6 +205,10 @@ def write_summary(
     added: list[str],
     updated: list[str],
     removed: list[str],
+    customizations: dict[str, Path],
+    customized: list[str],
+    unmatched_customizations: list[str],
+    customizations_applied: bool,
 ) -> None:
     output = Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") \
         if os.environ.get("GITHUB_STEP_SUMMARY") else None
@@ -164,6 +229,9 @@ def write_summary(
         output.write(f"- 黑名单条目：{len(excluded)}\n")
         output.write(f"- 实际排除：{len(effective_excluded)}\n")
         output.write(
+            f"- 自定义脚本：配置 {len(customizations)} / 匹配 {len(customized)}\n"
+        )
+        output.write(
             f"- 本次变更：新增 {len(added)} / 更新 {len(updated)} / 移除 {len(removed)}\n\n"
         )
 
@@ -178,13 +246,26 @@ def write_summary(
                     output.write(f"- {code_span(app)}\n")
                 output.write("\n")
 
+        if customized:
+            action = "已应用" if customizations_applied else "DRY RUN 计划应用"
+            output.write(f"### 自定义处理（{action}）\n\n")
+            for app in customized:
+                output.write(f"- {code_span(app)}：{customizations[app]}\n")
+            output.write("\n")
+
+        if unmatched_customizations:
+            output.write("### 未匹配到上游应用的自定义脚本\n\n")
+            for app in unmatched_customizations:
+                output.write(f"- {code_span(app)}\n")
+            output.write("\n")
+
         if unknown_excluded:
             output.write("### 黑名单中不存在于上游的名称\n\n")
             for app in unknown_excluded:
                 output.write(f"- {code_span(app)}\n")
             output.write("\n")
 
-        if not (added or updated or removed):
+        if not (added or updated or removed) and not customized:
             output.write("没有检测到需要同步的变更。\n")
     finally:
         output.close()
@@ -246,7 +327,9 @@ def ensure_clean_worktree() -> None:
 
 def main() -> None:
     excluded = load_excluded()
+    customizations = load_customizations()
     print(f"Blacklist: {sorted(excluded)}")
+    print(f"Customizations: {sorted(customizations)}")
 
     if not DRY_RUN:
         ensure_clean_worktree()
@@ -274,7 +357,7 @@ def main() -> None:
         fail("target app list is empty; set ALLOW_EMPTY_TARGET=1 only if intentional")
 
     added: list[str] = []
-    updated: list[str] = []
+    upstream_updated: list[str] = []
     for app in sorted(target_apps):
         upstream_hash = tree_hash(upstream_ref, app)
         if upstream_hash is None:
@@ -284,15 +367,33 @@ def main() -> None:
         if local_hash is None:
             added.append(app)
         elif local_hash != upstream_hash:
-            updated.append(app)
+            upstream_updated.append(app)
 
     removed = sorted(local_apps - target_apps)
+    customized = sorted(target_apps & customizations.keys())
+    unmatched_customizations = sorted(customizations.keys() - target_apps)
+    for app in unmatched_customizations:
+        print(
+            f"WARNING: customization configured for missing or excluded app: {app}",
+            file=sys.stderr,
+        )
 
     if not DRY_RUN:
-        for app in added + updated:
+        for app in sorted(set(added + upstream_updated + customized)):
             sync_app(app, upstream_ref)
+        apply_customizations(customized, customizations)
         for app in removed:
             remove_path(Path(APP_DIR) / app)
+
+        updated = [
+            app
+            for app in sorted(set(upstream_updated + customized) - set(added))
+            if app_differs_from("HEAD", app)
+        ]
+        customizations_applied = True
+    else:
+        updated = upstream_updated
+        customizations_applied = False
 
     write_summary(
         upstream_sha=upstream_sha,
@@ -301,6 +402,10 @@ def main() -> None:
         added=added,
         updated=updated,
         removed=removed,
+        customizations=customizations,
+        customized=customized,
+        unmatched_customizations=unmatched_customizations,
+        customizations_applied=customizations_applied,
     )
 
     if DRY_RUN:

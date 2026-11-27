@@ -25,6 +25,7 @@ env:
   TARGET_BRANCH: "main"
   APP_DIR: "apps"
   EXCLUDED_APPS_FILE: ".github/excluded-apps.json"
+  APP_CUSTOMIZATIONS_DIR: ".github/app-customizations"
 
 jobs:
   sync:
@@ -33,10 +34,17 @@ jobs:
 
     steps:
       - name: Checkout target repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
           fetch-depth: 0
+
+      - name: Install app customization dependencies
+        run: >-
+          python3 -m pip install
+          --disable-pip-version-check
+          --no-input
+          --requirement .github/app-customizations/requirements.txt
 
       - name: Synchronize upstream apps
         env:
