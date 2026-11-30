@@ -2,8 +2,8 @@ name: Sync Upstream Apps
 
 on:
   schedule:
-    # GitHub cron 使用 UTC。19:00 UTC 是北京时间次日 03:00。
-    - cron: "0 19 * * *"
+    # GitHub cron 使用 UTC。06:45 UTC 是北京时间当天 14:45。
+    - cron: "45 6 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
